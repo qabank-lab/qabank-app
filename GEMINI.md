@@ -8,11 +8,12 @@
 
 O **`qabank-app` (QA Bank Lab)** é um Mini Banco Digital projetado para portfólio e estudos práticos de **Engenharia de Qualidade (QA)**, automação de testes (UI, API, contrato, integração e observabilidade) e arquitetura de software moderna.
 
-- **Etapa atual:** `Sprint 1 (MVP)` — Card **`QA-01`** (*Cadastro, Login, Logoff e Proteção de Sessão JWT*).
+- **Etapa atual:** `Sprint 1 (MVP)` — Card **`QA-02`** (*Home/Saldo, Responsividade e Depósito*).
 - **Escopo entregue até aqui:**
   - **SETUP (`Walking Skeleton`):** Infraestrutura 100% containerizada (Frontend + Nginx → Backend Spring Boot → MySQL 8 + WireMock + Dozzle), observabilidade estruturada, correlação `X-Request-Id`, erros RFC 7807 e `GET /api/v1/system/status`.
   - **`QA-01` (Sprint 1):** Cadastro com validação real de CPF e abertura automática de conta (`0001-XXXXXX`, saldo inicial `0.00`), login stateless com JWT (`HS256`), consulta de sessão (`GET /api/v1/auth/me`), logoff com revogação de token em banco (`revoked_tokens`), testes unitários JUnit 5 + Mockito, tela `/login` (abas Entrar/Criar Conta + Modal de Termos + Toast) e casca provisória protegida `/home`.
-- **Próxima evolução prevista:** Dashboard completo (saldo e depósito) no card `QA-02`, seguido de transferências, pagamentos, extrato e camada de mensageria assíncrona.
+  - **`QA-02` (Sprint 1):** Tabela `transactions` (`V3`), endpoints autenticados de conta/depósito com lock pessimista (`GET /api/v1/accounts/me`, `GET /api/v1/accounts/me/transactions`, `POST /api/v1/accounts/me/deposits`), logs JSON `DEPOSIT_COMPLETED` / `DEPOSIT_FAILED`, testes unitários de depósito/conta e Dashboard `/home` responsivo (`Sidebar` Desktop vs `MobileHeader`/`MobileBottomNav` Mobile via `useIsDesktop()`), `BalanceCard`, `RecentTransactions`, `DepositModal` e `Toast`.
+- **Próxima evolução prevista:** Transferências (`QA-03`), pagamentos de boleto com WireMock e tela completa de extrato (`QA-04`), seguidos de mensageria assíncrona.
 
 ---
 
@@ -56,6 +57,9 @@ Todos os serviços comunicam-se internamente através da rede dedicada `qabank-n
   - `users`: `id` PK, `full_name`, `cpf` `CHAR(11)` UNIQUE, `email` UNIQUE, `password_hash`, `terms_accepted_at`, `created_at`.
   - `accounts`: `id` PK, `user_id` UNIQUE (FK → `users.id`), `account_number` UNIQUE (`0001-XXXXXX`), `balance` `DECIMAL(15,2)` DEFAULT `0.00`, `created_at`.
   - `revoked_tokens`: `jti` `CHAR(36)` PK, `expires_at`, `revoked_at`.
+- **`V3__create_transactions_table.sql` (`utf8mb4_unicode_ci`, IDs `CHAR(36)` UUID):**
+  - `transactions`: `id` PK, `account_id` `CHAR(36)` NOT NULL (FK → `accounts.id`), `type` `VARCHAR(20)` NOT NULL (`'DEPOSIT'` no `QA-02`), `amount` `DECIMAL(15,2)` NOT NULL, `balance_after` `DECIMAL(15,2)` NOT NULL, `description` `VARCHAR(100)` NULL, `created_at` `TIMESTAMP` DEFAULT `CURRENT_TIMESTAMP`.
+  - Índice: `idx_transactions_account_created (account_id, created_at DESC)`.
 
 ---
 
@@ -69,20 +73,23 @@ Todos os serviços comunicam-se internamente através da rede dedicada `qabank-n
 | `POST` | `/api/v1/auth/login` | Pública | Autenticação (`200`) retornando `accessToken` JWT `HS256` e dados resumidos |
 | `GET` | `/api/v1/auth/me` | `BearerAuth` | Dados do usuário autenticado e número da conta (`200`) |
 | `POST` | `/api/v1/auth/logout` | `BearerAuth` | Revoga o `jti` em `revoked_tokens` (`204 No Content`) |
+| `GET` | `/api/v1/accounts/me` | `BearerAuth` | Dados e saldo atualizado da conta do usuário autenticado (`200`) |
+| `GET` | `/api/v1/accounts/me/transactions?limit=10` | `BearerAuth` | Últimas movimentações (`limit` `1..50`, padrão `10`) ordenadas por `createdAt DESC` (`200`) |
+| `POST` | `/api/v1/accounts/me/deposits` | `BearerAuth` | Depósito atômico com lock pessimista (`0.01..50000.00`, máx. 2 casas decimais, descrição opcional até 100 chars) (`201`) |
 
 ### Regras de Autenticação e JWT
 - **Sessão stateless:** `SessionCreationPolicy.STATELESS`, CSRF/Basic/FormLogin desabilitados.
 - **Claims obrigatórias:** `jti` (UUID), `sub` (`userId`), `email`, `iat` e `exp`.
 - **Variáveis de ambiente:** `JWT_SECRET` (>= 32 bytes para `HS256`) e `JWT_EXPIRATION_SECONDS` (default `3600`), definidas em `.env.example`, `docker-compose.yml` e `application.yml`.
 - **Rotas públicas:** `/api/v1/system/status`, `/api/v1/auth/register`, `/api/v1/auth/login`, `/actuator/health`, `/swagger-ui.html`, `/swagger-ui/**`, `/v3/api-docs/**`. Todas as demais `/api/v1/**` exigem JWT válido e não revogado.
-- **Erros RFC 7807:** `401 UNAUTHORIZED`, `401 TOKEN_EXPIRED`, `401 TOKEN_REVOKED`, `401 INVALID_CREDENTIALS`, `400 INVALID_CPF`, `400 VALIDATION_ERROR` (com mapa `errors: { campo -> mensagem }`), `409 CPF_ALREADY_EXISTS`, `409 EMAIL_ALREADY_EXISTS`.
+- **Erros RFC 7807:** `401 UNAUTHORIZED`, `401 TOKEN_EXPIRED`, `401 TOKEN_REVOKED`, `401 INVALID_CREDENTIALS`, `400 INVALID_CPF`, `400 VALIDATION_ERROR` (com mapa `errors: { campo -> mensagem }`), `400 DEPOSIT_LIMIT_EXCEEDED`, `400 INVALID_LIMIT`, `400 INVALID_ARGUMENT`, `409 CPF_ALREADY_EXISTS`, `409 EMAIL_ALREADY_EXISTS`.
 
 ### Rotas do Frontend (React Router)
 | Rota | Acesso | Descrição |
 |---|---|---|
 | `/` | Redirecionamento | Direciona para `/home` se autenticado (`localStorage`) ou `/login` se deslogado |
 | `/login` | Pública | Tela de acesso com abas **Entrar** / **Criar Conta**, Modal de Termos, Toast e link para `/status` |
-| `/home` | Protegida | Casca provisória exibindo saudação, `accountNumber`, aviso do `QA-02`, link `/status` e botão **Sair** |
+| `/home` | Protegida | Dashboard responsivo (`Sidebar` Desktop / `MobileHeader` + `MobileBottomNav` Mobile via `useIsDesktop()`), saudação, cópia de conta (`0001-XXXXXX`), `BalanceCard` (toggle privacidade), ações rápidas, `RecentTransactions`, `DepositModal` e `Toast` |
 | `/status` | Pública | Painel de verificação ponta a ponta da etapa `SETUP` (preservado com estilos isolados) |
 
 ---
@@ -103,16 +110,19 @@ Todos os serviços comunicam-se internamente através da rede dedicada `qabank-n
   - Erro: `#EF4444`
 
 ### Responsividade e Convenção de Seletores (QA)
-1. **Responsivo:** Layout Desktop (split-screen em `/login`) e Mobile Web com cabeçalho compacto.
-2. **Acessibilidade e Semântica (ARIA):** Landmarks (`header`, `main`, `section`, `aside`, `footer`, `nav`), pares `htmlFor`↔`id`, `role="tablist"`/`tab`/`tabpanel`/`dialog`/`alert`/`status`, `aria-invalid`, `aria-describedby`, `aria-live`, `aria-busy`.
-3. **Estabilidade para Automação (`data-testid`):** Todo elemento dinâmico, interativo ou ponto de asserção possui `data-testid` estável em `kebab-case` (além de `data-valid` nos critérios de senha).
+1. **Responsivo:** Layout Desktop (split-screen em `/login`, `Sidebar` fixa em `/home`) e Mobile Web com `MobileHeader` + `MobileBottomNav`.
+2. **Unicidade no DOM:** O hook `useIsDesktop()` (`(min-width: 1024px)`) monta exclusivamente `<Sidebar />` em Desktop ou `<MobileHeader />` + `<MobileBottomNav />` em Mobile, garantindo compatibilidade com *strict mode* do Playwright para `nav-*` e `home-logout-btn`.
+3. **Acessibilidade e Semântica (ARIA):** Landmarks (`header`, `main`, `section`, `aside`, `footer`, `nav`), pares `htmlFor`↔`id`, `role="tablist"`/`tab`/`tabpanel`/`dialog`/`alert`/`status`, `aria-invalid`, `aria-describedby`, `aria-live`, `aria-busy`, `aria-pressed`, `aria-current="page"`.
+4. **Estabilidade para Automação (`data-testid`):** Todo elemento dinâmico, interativo ou ponto de asserção possui `data-testid` estável em `kebab-case` (além de `data-valid` nos critérios de senha).
+   - Componentes da `/home` (`QA-02`): `Sidebar.tsx`, `MobileNav.tsx`, `BalanceCard.tsx`, `RecentTransactions.tsx`, `DepositModal.tsx`, `Toast.tsx`, `utils/currency.ts`, `hooks/useIsDesktop.ts`, `types/banking.ts`.
+   - Principais seletores `/home`: `nav-home`, `nav-transfer`, `nav-bills`, `nav-statement`, `nav-status`, `home-logout-btn`, `home-greeting`, `home-account-number`, `home-copy-account`, `balance-card`, `balance-toggle-visibility`, `balance-value`, `balance-deposit-btn`, `action-deposit-btn`, `action-transfer-btn`, `action-bill-btn`, `recent-transactions-empty`, `recent-transactions-list`, `transaction-item`, `deposit-modal`, `deposit-amount-input`, `deposit-error-message`, `deposit-quick-50`, `deposit-quick-100`, `deposit-quick-500`, `deposit-quick-1000`, `deposit-description-input`, `deposit-cancel-btn`, `deposit-submit-btn`, `toast-notification`.
 
 ---
 
 ## 7. Padrões Técnicos Obrigatórios
 
 - **Logs estruturados em JSON no `stdout`:** Configurados via `logback-spring.xml` com `logstash-logback-encoder`, incluindo `timestamp`, `level`, `logger`, `message`, `requestId` e `event`.
-  - Eventos de domínio/infra consolidados: `SYSTEM_STATUS_CHECKED`, `EXTERNAL_GATEWAY_CHECK_FAILED`, `DATABASE_CHECK_FAILED`, `USER_REGISTERED`, `AUTH_LOGIN`, `AUTH_LOGOUT`.
+  - Eventos de domínio/infra consolidados: `SYSTEM_STATUS_CHECKED`, `EXTERNAL_GATEWAY_CHECK_FAILED`, `DATABASE_CHECK_FAILED`, `USER_REGISTERED`, `AUTH_LOGIN`, `AUTH_LOGOUT`, `DEPOSIT_COMPLETED`, `DEPOSIT_FAILED`.
   - **Nunca** logar senha em texto puro, `passwordHash` ou `accessToken`.
 - **Propagação e Correlação (`X-Request-Id`):**
   - `CorrelationIdFilter` (`OncePerRequestFilter`) lê ou gera UUID para `X-Request-Id`, registra `requestId` no MDC, devolve o header na resposta e limpa o MDC no `finally`.

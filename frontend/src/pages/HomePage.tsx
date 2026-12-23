@@ -1,58 +1,239 @@
-import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { Activity, CreditCard, Loader2, LogOut, ShieldCheck } from 'lucide-react';
-import { QABankLogo } from '../components/QABankLogo';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
+  ArrowDownLeft,
+  ArrowLeftRight,
+  Barcode,
+  Check,
+  Copy,
+  Loader2,
+} from 'lucide-react';
+import { BalanceCard } from '../components/BalanceCard';
+import { DepositModal, type DepositPayload } from '../components/DepositModal';
+import { MobileBottomNav, MobileHeader } from '../components/MobileNav';
+import { RecentTransactions } from '../components/RecentTransactions';
+import { Sidebar } from '../components/Sidebar';
+import { Toast } from '../components/Toast';
+import { useIsDesktop } from '../hooks/useIsDesktop';
+import {
+  ApiError,
+  type ApiTransactionItem,
   clearSession,
-  getMe,
+  createDeposit,
+  getAccountMe,
+  getAccountTransactions,
   logoutUser,
-  type MeResponse,
 } from '../services/api';
+import type {
+  AccountProfile,
+  ToastItem,
+  ToastVariant,
+  Transaction,
+} from '../types/banking';
+import { formatCurrencyBRL, parseAccountNumber } from '../utils/currency';
+
+const EMPTY_ACCOUNT: AccountProfile = {
+  holderName: '',
+  branch: '0001',
+  accountNumber: '',
+  fullAccountNumber: '',
+};
+
+const RECENT_TRANSACTIONS_LIMIT = 10;
+
+function mapApiTransaction(item: ApiTransactionItem): Transaction {
+  return {
+    id: item.id,
+    type: 'deposit',
+    title: 'Depósito',
+    description: item.description ?? undefined,
+    amountCents: Math.round(Number(item.amount) * 100),
+    createdAt: item.createdAt,
+  };
+}
 
 export function HomePage() {
   const navigate = useNavigate();
-  const [user, setUser] = useState<MeResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const isDesktop = useIsDesktop();
+
+  const [account, setAccount] = useState<AccountProfile>(EMPTY_ACCOUNT);
+  const [balanceCents, setBalanceCents] = useState(0);
+  const [isBalanceVisible, setIsBalanceVisible] = useState(true);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isDepositModalOpen, setIsDepositModalOpen] = useState(false);
+  const [copiedAccount, setCopiedAccount] = useState(false);
+  const [toast, setToast] = useState<ToastItem | null>(null);
+
+  const copyTimerRef = useRef<number | null>(null);
+  const isLoggingOutRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showToast = useCallback((variant: ToastVariant, message: string) => {
+    setToast({
+      id: Date.now(),
+      variant,
+      message,
+    });
+  }, []);
+
+  const handleCloseToast = useCallback(() => {
+    setToast(null);
+  }, []);
 
   useEffect(() => {
     let active = true;
 
-    async function loadSession() {
+    async function loadAccountData() {
+      setIsLoading(true);
+      setLoadError(null);
+
       try {
-        const me = await getMe();
-        if (active) {
-          setUser(me);
-        }
-      } catch {
-        clearSession();
-        if (active) {
+        const [accountData, txList] = await Promise.all([
+          getAccountMe(),
+          getAccountTransactions(RECENT_TRANSACTIONS_LIMIT),
+        ]);
+
+        if (!active) return;
+
+        const parsedAccount = parseAccountNumber(accountData.accountNumber);
+        setAccount({
+          holderName: accountData.fullName,
+          branch: parsedAccount.branch,
+          accountNumber: parsedAccount.accountNumber,
+          fullAccountNumber: parsedAccount.fullAccountNumber,
+        });
+        setBalanceCents(Math.round(Number(accountData.balance) * 100));
+        setTransactions(txList.items.map(mapApiTransaction));
+      } catch (err) {
+        if (!active) return;
+
+        if (err instanceof ApiError && err.status === 401) {
+          clearSession();
           navigate('/login', { replace: true });
+          return;
         }
+
+        const message =
+          err instanceof ApiError
+            ? err.detail
+            : 'Não foi possível carregar os dados da sua conta.';
+        setLoadError(message);
+        showToast('error', message);
       } finally {
         if (active) {
-          setLoading(false);
+          setIsLoading(false);
         }
       }
     }
 
-    void loadSession();
+    void loadAccountData();
+
     return () => {
       active = false;
     };
+  }, [navigate, showToast]);
+
+  const handleCopyAccount = useCallback(async () => {
+    const accountText = account.fullAccountNumber;
+    if (!accountText) return;
+
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(accountText);
+      } else {
+        const tempInput = document.createElement('textarea');
+        tempInput.value = accountText;
+        tempInput.setAttribute('readonly', '');
+        tempInput.style.position = 'absolute';
+        tempInput.style.left = '-9999px';
+        document.body.appendChild(tempInput);
+        tempInput.select();
+        document.execCommand('copy');
+        document.body.removeChild(tempInput);
+      }
+    } catch {
+      // Fallback gracefully in restricted clipboard contexts while still showing visual confirmation
+    }
+
+    setCopiedAccount(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedAccount(false);
+    }, 2000);
+  }, [account.fullAccountNumber]);
+
+  const handleOpenDeposit = useCallback(() => {
+    setIsDepositModalOpen(true);
+  }, []);
+
+  const handleCloseDeposit = useCallback(() => {
+    setIsDepositModalOpen(false);
+  }, []);
+
+  const handleConfirmDeposit = useCallback(
+    async ({ amountCents, description }: DepositPayload): Promise<void> => {
+      try {
+        const response = await createDeposit({
+          amount: Number((amountCents / 100).toFixed(2)),
+          description,
+        });
+
+        const createdTx = mapApiTransaction(response.transaction);
+        setBalanceCents(Math.round(Number(response.balance) * 100));
+        setTransactions((prev) =>
+          [createdTx, ...prev].slice(0, RECENT_TRANSACTIONS_LIMIT)
+        );
+        setIsDepositModalOpen(false);
+
+        showToast(
+          'success',
+          `Depósito de ${formatCurrencyBRL(createdTx.amountCents)} realizado com sucesso!`
+        );
+      } catch (err) {
+        if (err instanceof ApiError && err.status >= 500) {
+          showToast('error', err.detail);
+        } else if (!(err instanceof ApiError)) {
+          showToast('error', 'Erro de comunicação ao realizar o depósito.');
+        }
+        throw err;
+      }
+    },
+    [showToast]
+  );
+
+  const handleUpcomingFeature = useCallback(
+    (message: string) => {
+      showToast('info', message);
+    },
+    [showToast]
+  );
+
+  const handleCheckStatus = useCallback(() => {
+    navigate('/status');
   }, [navigate]);
 
-  async function handleLogout() {
-    if (isLoggingOut) return;
-    setIsLoggingOut(true);
+  const handleLogout = useCallback(async () => {
+    if (isLoggingOutRef.current) return;
+    isLoggingOutRef.current = true;
 
     try {
       await logoutUser();
     } catch {
-      // Clear local session even if the token is already expired/revoked
+      // Clear local session even if token is already expired/revoked
     } finally {
       clearSession();
-      setIsLoggingOut(false);
+      isLoggingOutRef.current = false;
       navigate('/login', {
         replace: true,
         state: {
@@ -63,106 +244,202 @@ export function HomePage() {
         },
       });
     }
-  }
+  }, [navigate]);
+
+  const handleSelectHome = useCallback(() => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
   return (
-    <div className="min-h-screen bg-[#0F172A] text-white flex flex-col">
-      <header className="border-b border-slate-800/80 bg-[#0F172A]/95">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-5 py-4">
-          <QABankLogo compact />
+    <div className="min-h-screen w-full overflow-x-hidden bg-[#F8FAFC] text-[#0F172A] flex flex-col lg:flex-row">
+      <Toast toast={toast} onClose={handleCloseToast} />
 
-          <nav className="flex items-center gap-3" aria-label="Ações da conta">
-            <Link
-              to="/status"
-              data-testid="home-status-link"
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-3 py-2 text-xs sm:text-sm font-medium text-slate-200 hover:border-[#0EA5E9] hover:text-[#0EA5E9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9] transition-colors"
-            >
-              <Activity className="h-4 w-4" aria-hidden="true" />
-              <span>Status</span>
-            </Link>
+      {isDesktop ? (
+        <Sidebar
+          onSelectHome={handleSelectHome}
+          onUpcomingFeature={handleUpcomingFeature}
+          onCheckStatus={handleCheckStatus}
+          onLogout={() => void handleLogout()}
+        />
+      ) : (
+        <MobileHeader
+          account={account}
+          onCheckStatus={handleCheckStatus}
+          onLogout={() => void handleLogout()}
+        />
+      )}
 
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              disabled={isLoggingOut || loading}
-              data-testid="logout-button"
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/80 px-3.5 py-2 text-xs sm:text-sm font-semibold text-white hover:border-[#10B981] hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9] disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
-            >
-              {isLoggingOut ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <LogOut className="h-4 w-4" aria-hidden="true" />
-              )}
-              <span>Sair</span>
-            </button>
-          </nav>
-        </div>
-      </header>
-
-      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-center px-5 py-10">
-        {loading ? (
+      <main className="flex-1 min-w-0">
+        {isLoading ? (
           <div
-            className="flex flex-col items-center justify-center gap-3 py-16 text-slate-300"
+            className="flex min-h-[60vh] flex-col items-center justify-center gap-3 px-4 py-16 text-slate-500"
             aria-busy="true"
           >
             <Loader2 className="h-7 w-7 animate-spin text-[#0EA5E9]" aria-hidden="true" />
-            <p className="text-sm">Validando sessão segura...</p>
+            <p className="text-sm font-medium">Carregando dados da sua conta...</p>
+          </div>
+        ) : loadError ? (
+          <div className="mx-auto w-full max-w-4xl px-4 py-12 sm:px-6 lg:px-10">
+            <section
+              role="alert"
+              className="rounded-2xl border border-[#EF4444]/30 bg-white p-6 text-center shadow-sm"
+            >
+              <p className="text-base font-bold text-[#0F172A]">
+                Não foi possível carregar sua conta
+              </p>
+              <p className="mt-1 text-sm text-slate-600">{loadError}</p>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="mt-4 inline-flex min-h-[42px] items-center justify-center rounded-xl bg-[#0F172A] px-5 py-2 text-sm font-semibold text-white hover:bg-slate-800 cursor-pointer"
+              >
+                Tentar novamente
+              </button>
+            </section>
           </div>
         ) : (
-          <section
-            aria-label="Resumo provisório da conta autenticada"
-            className="rounded-2xl border border-slate-800 bg-[#1E293B] p-6 sm:p-8 shadow-xl shadow-slate-950/40 space-y-6"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#10B981]/30 bg-[#10B981]/10 px-3 py-1 text-xs font-semibold text-[#10B981]">
-                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                  Sessão autenticada
-                </span>
-                <h1 className="mt-4 text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                  Olá,{' '}
-                  <span data-testid="home-user-name" className="text-[#10B981]">
-                    {user?.fullName}
-                  </span>
-                </h1>
-                <p className="mt-1 text-sm text-slate-400">
-                  Bem-vindo ao ambiente autenticado do QA Bank Lab.
-                </p>
-              </div>
-            </div>
+          <div className="mx-auto w-full max-w-4xl px-4 py-6 pb-24 sm:px-6 sm:py-8 lg:px-10 lg:py-10 lg:pb-12 space-y-6 sm:space-y-8">
+            {/* Account Header */}
+            <header className="flex flex-col gap-2">
+              <h1
+                data-testid="home-greeting"
+                className="text-2xl sm:text-[1.75rem] font-bold tracking-tight text-[#0F172A] [text-wrap:balance]"
+              >
+                Olá, {account.holderName}
+              </h1>
 
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="rounded-xl border border-slate-700/80 bg-[#0F172A]/70 p-5">
-                <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-slate-400">
-                  <CreditCard className="h-4 w-4 text-[#0EA5E9]" aria-hidden="true" />
-                  Número da conta
-                </div>
+              <div className="flex flex-wrap items-center gap-2">
                 <p
                   data-testid="home-account-number"
-                  className="mt-2 font-mono text-2xl font-medium tracking-wide text-white tabular-nums"
+                  className="font-mono text-xs sm:text-sm tabular-nums text-slate-600"
                 >
-                  {user?.accountNumber}
+                  Agência {account.branch} • Conta {account.accountNumber}
                 </p>
-                <p className="mt-1 text-xs text-slate-400">Conta digital vinculada ao seu cadastro</p>
-              </div>
 
-              <div className="rounded-xl border border-slate-700/80 bg-[#0F172A]/70 p-5 flex flex-col justify-between">
-                <div>
-                  <h2 className="text-sm font-semibold text-white">Próxima entrega</h2>
-                  <p className="mt-2 text-sm leading-relaxed text-slate-300">
-                    O Dashboard completo com visualização de saldo e operação de depósito será
-                    entregue no card <span className="font-mono text-[#0EA5E9]">QA-02</span>.
-                  </p>
-                </div>
+                <button
+                  type="button"
+                  data-testid="home-copy-account"
+                  onClick={() => void handleCopyAccount()}
+                  aria-label="Copiar número da conta"
+                  className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9] whitespace-nowrap cursor-pointer ${
+                    copiedAccount
+                      ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#047857]'
+                      : 'border-[#E2E8F0] bg-white text-slate-600 hover:border-slate-300 hover:text-[#0F172A]'
+                  }`}
+                >
+                  {copiedAccount ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 shrink-0 text-[#10B981]" aria-hidden="true" />
+                      <span>Copiado!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Copiar</span>
+                    </>
+                  )}
+                </button>
               </div>
-            </div>
-          </section>
+            </header>
+
+            {/* Hero Balance Card */}
+            <BalanceCard
+              balanceCents={balanceCents}
+              isBalanceVisible={isBalanceVisible}
+              onToggleVisibility={() => setIsBalanceVisible((prev) => !prev)}
+              onOpenDeposit={handleOpenDeposit}
+            />
+
+            {/* Quick Actions */}
+            <section aria-label="Ações rápidas">
+              <h2 className="mb-3 text-sm font-semibold text-slate-600">
+                Ações rápidas
+              </h2>
+              <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
+                <button
+                  type="button"
+                  data-testid="action-deposit-btn"
+                  onClick={handleOpenDeposit}
+                  className="group flex flex-col items-center sm:items-start gap-2 rounded-2xl border border-[#E2E8F0] bg-white px-2.5 py-3.5 sm:p-5 text-center sm:text-left shadow-xs transition-all hover:border-[#10B981]/50 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9] cursor-pointer"
+                >
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#10B981]/10 text-[#10B981] transition-colors group-hover:bg-[#10B981] group-hover:text-white">
+                    <ArrowDownLeft className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0 w-full">
+                    <p className="text-xs sm:text-sm font-semibold leading-tight text-[#0F172A]">
+                      Depositar
+                    </p>
+                    <p className="mt-0.5 hidden sm:block text-xs text-slate-500">
+                      Adicionar saldo na conta
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="action-transfer-btn"
+                  onClick={() =>
+                    handleUpcomingFeature('Disponível na próxima entrega (QA-03)')
+                  }
+                  className="flex flex-col items-center sm:items-start gap-2 rounded-2xl border border-[#E2E8F0] bg-white/75 px-2.5 py-3.5 sm:p-5 text-center sm:text-left transition-colors hover:border-slate-300 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9] cursor-pointer"
+                >
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-400">
+                    <ArrowLeftRight className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0 w-full">
+                    <p className="text-xs sm:text-sm font-semibold leading-tight text-slate-500">
+                      Transferir
+                    </p>
+                    <p className="mt-0.5 text-[11px] sm:text-xs font-medium text-[#0EA5E9]">
+                      Em breve
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="action-bill-btn"
+                  onClick={() =>
+                    handleUpcomingFeature('Disponível na próxima entrega (QA-04)')
+                  }
+                  className="flex flex-col items-center sm:items-start gap-2 rounded-2xl border border-[#E2E8F0] bg-white/75 px-2.5 py-3.5 sm:p-5 text-center sm:text-left transition-colors hover:border-slate-300 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9] cursor-pointer"
+                >
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-400">
+                    <Barcode className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0 w-full">
+                    <p className="text-xs sm:text-sm font-semibold leading-tight text-slate-500">
+                      Pagar Boleto
+                    </p>
+                    <p className="mt-0.5 text-[11px] sm:text-xs font-medium text-[#0EA5E9]">
+                      Em breve
+                    </p>
+                  </div>
+                </button>
+              </div>
+            </section>
+
+            {/* Recent Transactions */}
+            <RecentTransactions
+              transactions={transactions}
+              onOpenDeposit={handleOpenDeposit}
+            />
+          </div>
         )}
       </main>
 
-      <footer className="border-t border-slate-800/80 py-4 text-center text-xs text-slate-500">
-        QA Bank Lab · Sessão protegida por JWT (HS256) com revogação no logoff
-      </footer>
+      {!isDesktop && (
+        <MobileBottomNav
+          onSelectHome={handleSelectHome}
+          onUpcomingFeature={handleUpcomingFeature}
+        />
+      )}
+
+      <DepositModal
+        isOpen={isDepositModalOpen}
+        onClose={handleCloseDeposit}
+        onConfirmDeposit={handleConfirmDeposit}
+      />
     </div>
   );
 }

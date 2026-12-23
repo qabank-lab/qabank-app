@@ -1,6 +1,7 @@
 package com.qabank.exception;
 
 import com.qabank.observability.CorrelationIdFilter;
+import com.qabank.security.AuthenticatedUser;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -8,15 +9,20 @@ import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.net.URI;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+
+import static net.logstash.logback.argument.StructuredArguments.kv;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -56,8 +62,47 @@ public class GlobalExceptionHandler {
             fieldErrors.putIfAbsent(err.getField(), message);
         });
 
+        if (request.getRequestURI() != null && request.getRequestURI().endsWith("/deposits")) {
+            Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+            String userId = null;
+            if (authentication != null && authentication.getPrincipal() instanceof AuthenticatedUser user) {
+                userId = user.userId();
+            }
+            try (MDC.MDCCloseable ignored = MDC.putCloseable("event", "DEPOSIT_FAILED")) {
+                if (userId != null) {
+                    log.warn(
+                            "Deposit validation failed",
+                            kv("outcome", "FAILURE"),
+                            kv("userId", userId),
+                            kv("reason", "VALIDATION_ERROR")
+                    );
+                } else {
+                    log.warn(
+                            "Deposit validation failed",
+                            kv("outcome", "FAILURE"),
+                            kv("reason", "VALIDATION_ERROR")
+                    );
+                }
+            }
+        }
+
         problem.setProperty("errors", fieldErrors);
         return problem;
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ProblemDetail handleTypeMismatch(
+            MethodArgumentTypeMismatchException ex,
+            HttpServletRequest request
+    ) {
+        String message = String.format("Parâmetro '%s' inválido.", ex.getName());
+        return buildProblemDetail(
+                HttpStatus.BAD_REQUEST,
+                "Bad Request",
+                message,
+                "INVALID_ARGUMENT",
+                request
+        );
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
