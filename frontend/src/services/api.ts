@@ -44,6 +44,38 @@ export interface MeResponse {
   accountNumber: string;
 }
 
+export interface AccountMeResponse {
+  id: string;
+  accountNumber: string;
+  fullName: string;
+  balance: number;
+  createdAt: string;
+}
+
+export interface ApiTransactionItem {
+  id: string;
+  type: 'DEPOSIT';
+  amount: number;
+  balanceAfter: number;
+  description: string | null;
+  createdAt: string;
+}
+
+export interface TransactionListResponse {
+  items: ApiTransactionItem[];
+  total: number;
+}
+
+export interface DepositApiPayload {
+  amount: number;
+  description?: string;
+}
+
+export interface DepositApiResponse {
+  transaction: ApiTransactionItem;
+  balance: number;
+}
+
 interface ProblemDetailPayload {
   title?: string;
   detail?: string;
@@ -188,5 +220,24 @@ export function logoutUser(): Promise<void> {
   return apiFetch<void>('/auth/logout', {
     method: 'POST',
     skipAuthRedirect: true,
+  });
+}
+
+export function getAccountMe(): Promise<AccountMeResponse> {
+  return apiFetch<AccountMeResponse>('/accounts/me', {
+    method: 'GET',
+  });
+}
+
+export function getAccountTransactions(limit = 10): Promise<TransactionListResponse> {
+  return apiFetch<TransactionListResponse>(`/accounts/me/transactions?limit=${limit}`, {
+    method: 'GET',
+  });
+}
+
+export function createDeposit(payload: DepositApiPayload): Promise<DepositApiResponse> {
+  return apiFetch<DepositApiResponse>('/accounts/me/deposits', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
 }

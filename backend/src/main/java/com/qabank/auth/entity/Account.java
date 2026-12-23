@@ -8,6 +8,7 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Instant;
 
 @Entity
@@ -62,5 +63,10 @@ public class Account {
 
     public Instant getCreatedAt() {
         return createdAt;
+    }
+
+    public BigDecimal credit(BigDecimal amount) {
+        this.balance = this.balance.add(amount).setScale(2, RoundingMode.HALF_UP);
+        return this.balance;
     }
 }
