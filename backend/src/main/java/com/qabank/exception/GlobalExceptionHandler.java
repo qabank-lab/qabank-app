@@ -7,6 +7,7 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -14,13 +15,27 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.net.URI;
 import java.time.Instant;
-import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    @ExceptionHandler(ApiException.class)
+    public ProblemDetail handleApiException(
+            ApiException ex,
+            HttpServletRequest request
+    ) {
+        return buildProblemDetail(
+                ex.getStatus(),
+                ex.getTitle(),
+                ex.getMessage() != null ? ex.getMessage() : ex.getTitle(),
+                ex.getErrorCode(),
+                request
+        );
+    }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ProblemDetail handleValidationException(
@@ -30,22 +45,33 @@ public class GlobalExceptionHandler {
         ProblemDetail problem = buildProblemDetail(
                 HttpStatus.BAD_REQUEST,
                 "Validation Failed",
-                "One or more fields failed validation.",
+                "Um ou mais campos estão inválidos.",
                 "VALIDATION_ERROR",
                 request
         );
 
-        List<Map<String, String>> fieldErrors = ex.getBindingResult()
-                .getFieldErrors()
-                .stream()
-                .map(err -> Map.of(
-                        "field", err.getField(),
-                        "message", err.getDefaultMessage() != null ? err.getDefaultMessage() : "Invalid value"
-                ))
-                .toList();
+        Map<String, String> fieldErrors = new LinkedHashMap<>();
+        ex.getBindingResult().getFieldErrors().forEach(err -> {
+            String message = err.getDefaultMessage() != null ? err.getDefaultMessage() : "Valor inválido.";
+            fieldErrors.putIfAbsent(err.getField(), message);
+        });
 
         problem.setProperty("errors", fieldErrors);
         return problem;
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ProblemDetail handleMalformedRequest(
+            HttpMessageNotReadableException ex,
+            HttpServletRequest request
+    ) {
+        return buildProblemDetail(
+                HttpStatus.BAD_REQUEST,
+                "Malformed Request",
+                "Corpo da requisição inválido ou malformado.",
+                "MALFORMED_REQUEST",
+                request
+        );
     }
 
     @ExceptionHandler(NoResourceFoundException.class)
