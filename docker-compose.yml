@@ -1,5 +1,7 @@
 services:
   mysql:
+    command: >
+      --innodb-buffer-pool-size=128M  --performance_schema=OFF  --skip-name-resolve  --max-connections=50
     image: mysql:8.0
     container_name: qabank-mysql
     restart: unless-stopped
@@ -15,7 +17,7 @@ services:
     networks:
       - qabank-network
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      test: [ "CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent" ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -27,14 +29,14 @@ services:
     restart: unless-stopped
     ports:
       - "${WIREMOCK_PORT:-8081}:8080"
-    command: ["--global-response-templating"]
+    command: [ "--global-response-templating" ]
     volumes:
       - ./wiremock/mappings:/home/wiremock/mappings
       - ./wiremock/__files:/home/wiremock/__files
     networks:
       - qabank-network
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/health || exit 1"]
+      test: [ "CMD-SHELL", "curl -fsS http://localhost:8080/health || exit 1" ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -54,6 +56,9 @@ services:
       SPRING_DATASOURCE_USERNAME: ${MYSQL_USER:-qabank_user}
       SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD:-qabank_pass}
       EXTERNAL_GATEWAY_BASE_URL: ${EXTERNAL_GATEWAY_BASE_URL:-http://wiremock:8080}
+      JWT_SECRET: ${JWT_SECRET:-qabank-dev-jwt-secret-key-at-least-32-bytes-long-2026}
+      JWT_EXPIRATION_SECONDS: ${JWT_EXPIRATION_SECONDS:-3600}
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx384m"
     depends_on:
       mysql:
         condition: service_healthy
@@ -62,7 +67,7 @@ services:
     networks:
       - qabank-network
     healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://localhost:8080/actuator/health || exit 1"]
+      test: [ "CMD-SHELL", "wget -q --spider http://localhost:8080/actuator/health || exit 1" ]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -82,7 +87,7 @@ services:
     networks:
       - qabank-network
     healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/ || exit 1"]
+      test: [ "CMD-SHELL", "wget -q --spider http://127.0.0.1:80/ || exit 1" ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -99,7 +104,7 @@ services:
     networks:
       - qabank-network
     healthcheck:
-      test: ["CMD", "/dozzle", "healthcheck"]
+      test: [ "CMD", "/dozzle", "healthcheck" ]
       interval: 15s
       timeout: 5s
       retries: 5

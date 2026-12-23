@@ -41,3 +41,8 @@ external:
     base-url: ${EXTERNAL_GATEWAY_BASE_URL:http://wiremock:8080}
     connect-timeout-ms: 2000
     read-timeout-ms: 2000
+
+security:
+  jwt:
+    secret: ${JWT_SECRET:qabank-dev-jwt-secret-key-at-least-32-bytes-long-2026}
+    expiration-seconds: ${JWT_EXPIRATION_SECONDS:3600}

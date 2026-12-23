@@ -6,7 +6,7 @@ COPY build.gradle settings.gradle ./
 RUN gradle dependencies --no-daemon || true
 
 COPY src ./src
-RUN gradle bootJar --no-daemon -x test
+RUN gradle test bootJar --no-daemon
 
 # Stage 2: Runtime with JRE 21 Alpine
 FROM eclipse-temurin:21-jre-alpine
